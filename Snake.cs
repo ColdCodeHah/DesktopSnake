@@ -37,6 +37,9 @@ interface View {
     void Group();void GetGroup();void SetProperty();void Property();void Tiles();void ExtendedTiles();void Text();
     void SetFlags(int mask,int flags);
     void Flags(out int flags);
+    void SortCount();void SetSort();void Sort();void GetItem();void Visible();void Selected();
+    void GetSelection();void State();void Invoke();void SetSize();void Size();void SetSubset();void Subset();
+    void SetRedraw(int enabled);
 }
 partial class Snake {
     [DllImport("shell32.dll")] static extern int SHGetNameFromIDList(IntPtr id,uint mode,[MarshalAs(UnmanagedType.LPWStr)]out string path);
@@ -110,7 +113,10 @@ partial class Snake {
     }
     static void Move(IEnumerable<IconItem> icons,Point[] points){
         var ids=icons.Select(i=>i.Id).ToArray();
-        if(ids.Length!=0)view.Place(ids.Length,ids,points,Position);
+        if(ids.Length==0)return;
+        view.Place(ids.Length,ids,points,Position);
+        // Explorer can defer painting indefinitely while positions keep changing.
+        view.SetRedraw(1);
         GC.KeepAlive(icons);
     }
     static bool OnDesktop(){return host!=IntPtr.Zero && GetForegroundWindow()==host;}
@@ -212,18 +218,33 @@ partial class Snake {
         for(food=0;cells.Contains(food)||skip-- > 0;food++){}
         Move(new[]{snack},new[]{Cell(food)});
     }
-    static bool Advance(){
-        direction=next;
-        int p=cells[0]+direction;
-        if(p<0 || p>=cols*rows || direction==1 && p%cols==0 || direction==-1 && p%cols==cols-1)return false;
+    const int CellMs=300, FrameMs=32;
+    static int Destination(int turn){
+        int p=cells[0]+turn;
+        if(p<0 || p>=cols*rows || turn==1 && p%cols==0 || turn==-1 && p%cols==cols-1)return -1;
+        return p;
+    }
+    // Each segment follows the previous segment's path, including around corners.
+    static void Slide(int target,int elapsed){
+        Point end=Cell(target);
+        var points=new Point[cells.Count];
+        for(int i=0;i<cells.Count;i++){
+            Point start=Cell(cells[i]);
+            points[i]=new Point(start.X+(end.X-start.X)*elapsed/CellMs,
+                                start.Y+(end.Y-start.Y)*elapsed/CellMs);
+            end=start;
+        }
+        Move(body,points);
+    }
+    static bool Arrive(int p){
         if(p!=food)cells.RemoveAt(cells.Count-1);
         if(cells.Contains(p))return false;
         cells.Insert(0,p);
         if(p==food){
             body.Add(snack);snack=null;
+            Move(new[]{body.Last()},new[]{Cell(cells.Last())});
             if(cells.Count==cols*rows)return false;
         }
-        Move(body,cells.Select(Cell).ToArray());
         if(snack==null)Feed();
         return true;
     }
@@ -258,7 +279,8 @@ partial class Snake {
         }
         public void Run(Process guard){
             var clock=Stopwatch.StartNew();
-            long due=500;
+            long due=500-CellMs, last=due;
+            int elapsed=0,target=-1;
             while(OnDesktop() && !guard.HasExited){
                 Application.DoEvents();
                 foreach(int i in fallback){
@@ -266,12 +288,35 @@ partial class Snake {
                     else if(pressed.Add(i))Press(i);
                 }
                 if(quit || !OnDesktop())return;
-                if(clock.ElapsedMilliseconds>=due){
-                    if(!Advance())return;
-                    if(buffered!=0){next=buffered;buffered=0;}
-                    due=Math.Max(due+250,clock.ElapsedMilliseconds+150);
+                long now=clock.ElapsedMilliseconds;
+                if(now>=due){
+                    if(target<0){
+                        target=Destination(next);
+                        // Give the player one turn interval at the edge.
+                        if(target<0){
+                            if(now-last>=CellMs)return;
+                            Thread.Sleep(8);
+                            continue;
+                        }
+                        direction=next;
+                        if(buffered!=0){next=buffered;buffered=0;}
+                        last=now;
+                    }
+                    // Bound the distance after a slow Explorer call instead of jumping ahead.
+                    elapsed+= (int)Math.Min(now-last,2*FrameMs);
+                    last=now;
+                    if(elapsed>0)Slide(target,Math.Min(elapsed,CellMs));
+                    if(elapsed>=CellMs){
+                        if(!Arrive(target))return;
+                        target=-1;
+                        elapsed=0;
+                        due=now;
+                        continue;
+                    }
+                    due=Math.Min(due+FrameMs,now+CellMs-elapsed);
+                    if(due<=now)due=now+FrameMs;
                 }
-                Thread.Sleep(8);
+                Thread.Sleep((int)Math.Max(1,Math.Min(8,due-clock.ElapsedMilliseconds)));
             }
         }
     }
