@@ -9,6 +9,14 @@ using System.Threading;
 using System.Windows.Forms;
 using System.Security.Cryptography;
 
+static class GameTiming {
+    public const int CellMs = 300;
+    public const int FrameMs = 32;
+    public const int StartDelayMs = 200;
+    public const int EdgeGraceMs = CellMs;
+    public const int InputPollMs = 8;
+}
+
 [ComImport,Guid("85CB6900-4D95-11CF-960C-0080C7F4EE85"),InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
 interface ShellWindows {
     [DispId(0x60020008)] [return:MarshalAs(UnmanagedType.IDispatch)]
@@ -205,7 +213,6 @@ class Snake {
         for(food=0;cells.Contains(food)||skip-- > 0;food++){}
         Move(new[]{snack},new[]{Cell(food)});
     }
-    const int CellMs=300, FrameMs=32;
     static int Destination(int turn){
         int p=cells[0]+turn;
         if(p<0 || p>=cols*rows || turn==1 && p%cols==0 || turn==-1 && p%cols==cols-1)return -1;
@@ -217,8 +224,8 @@ class Snake {
         var points=new Point[cells.Count];
         for(int i=0;i<cells.Count;i++){
             Point start=Cell(cells[i]);
-            points[i]=new Point(start.X+(end.X-start.X)*elapsed/CellMs,
-                                start.Y+(end.Y-start.Y)*elapsed/CellMs);
+            points[i]=new Point(start.X+(end.X-start.X)*elapsed/GameTiming.CellMs,
+                                start.Y+(end.Y-start.Y)*elapsed/GameTiming.CellMs);
             end=start;
         }
         Move(body,points);
@@ -282,7 +289,7 @@ class Snake {
     }
     static void RunLoop(Process guard,Controls input){
         var clock=Stopwatch.StartNew();
-        long due=500-CellMs, last=due;
+        long due=GameTiming.StartDelayMs, last=due;
         int elapsed=0, target=-1;
         while(!guard.HasExited){
             input.Poll();
@@ -291,29 +298,28 @@ class Snake {
             if(now>=due){
                 if(target<0){
                     target=Destination(next);
-                    // Give the player one turn interval at the edge.
                     if(target<0){
-                        if(now-last>=CellMs)return;
-                        Thread.Sleep(8);
+                        if(now-last>=GameTiming.EdgeGraceMs)return;
+                        Thread.Sleep(GameTiming.InputPollMs);
                         continue;
                     }
                     input.ConsumeTurn();
                     last=now;
                 }
                 // Bound the distance after a slow Explorer call instead of jumping ahead.
-                elapsed+=(int)Math.Min(now-last,2*FrameMs);
+                elapsed+=(int)Math.Min(now-last,2*GameTiming.FrameMs);
                 last=now;
-                if(elapsed>0)Slide(target,Math.Min(elapsed,CellMs));
-                if(elapsed>=CellMs){
+                if(elapsed>0)Slide(target,Math.Min(elapsed,GameTiming.CellMs));
+                if(elapsed>=GameTiming.CellMs){
                     if(!Arrive(target))return;
                     target=-1;
                     elapsed=0;
                     due=now;
                     continue;
                 }
-                due=now+Math.Min(FrameMs,CellMs-elapsed);
+                due=now+Math.Min(GameTiming.FrameMs,GameTiming.CellMs-elapsed);
             }
-            Thread.Sleep((int)Math.Max(1,Math.Min(8,due-clock.ElapsedMilliseconds)));
+            Thread.Sleep((int)Math.Max(1,Math.Min(GameTiming.InputPollMs,due-clock.ElapsedMilliseconds)));
         }
     }
     static void Play(Process guard){
