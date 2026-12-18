@@ -41,48 +41,21 @@ interface View {
     void GetSelection();void State();void Invoke();void SetSize();void Size();void SetSubset();void Subset();
     void SetRedraw(int enabled);
 }
-partial class Snake {
+class Snake {
     [DllImport("shell32.dll")] static extern int SHGetNameFromIDList(IntPtr id,uint mode,[MarshalAs(UnmanagedType.LPWStr)]out string path);
-    static View view;
-
-    static void Connect(){
-        object loc=0,root=null;int hwnd;
-        var windows=(ShellWindows)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39")));
-        var service=(Services)windows.Find(ref loc,ref root,8,out hwnd,1);
-        Guid top=new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837"), iid=typeof(Browser).GUID;
-        Browser browser;service.Query(ref top,ref iid,out browser);
-        object v;browser.Active(out v);
-        view=(View)v;
-    }
-}
-
-
-partial class Snake {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
-    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr w,int flag);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hwnd,int id,uint modifiers,Keys key);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hwnd,int id);
     [DllImport("shell32.dll",CharSet=CharSet.Unicode)] static extern void SHChangeNotify(int ev,int flags,string path,IntPtr unused);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
-    static extern IntPtr FindWindowEx(IntPtr parent,IntPtr last,string type,string title);
-    static IntPtr Desktop(){
-        foreach(string type in new[]{"Progman","WorkerW"}){
-            IntPtr w=IntPtr.Zero;
-            while((w=FindWindowEx(IntPtr.Zero,w,type,null))!=IntPtr.Zero){
-                IntPtr child=FindWindowEx(w,IntPtr.Zero,"SHELLDLL_DefView",null);
-                if(child!=IntPtr.Zero)return child;
-            }
-        }
-        return IntPtr.Zero;
-    }
     const string Bin="::{645FF040-5081-101B-9F08-00AA002F954E}";
     const int Arrange=1, Snap=4, NoIcons=0x1000, Position=0x80;
     static readonly string desktop=Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
     static readonly string state=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DesktopSnake.layout");
+    static View view;
     static IntPtr host;
     static readonly Random rng=new Random();
     static readonly List<int> cells=new List<int>();
@@ -120,16 +93,25 @@ partial class Snake {
         GC.KeepAlive(icons);
     }
     static bool OnDesktop(){return host!=IntPtr.Zero && GetForegroundWindow()==host;}
+    static void Connect(){
+        object loc=0,root=null;int hwnd;
+        var windows=(ShellWindows)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39")));
+        var service=(Services)windows.Find(ref loc,ref root,8,out hwnd,1);
+        Guid top=new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837"), iid=typeof(Browser).GUID;
+        Browser browser;service.Query(ref top,ref iid,out browser);
+        object v;browser.Active(out v);
+        view=(View)v;
+        browser.GetWindow(out host);
+    }
     static void ShowDesktop(){
-        IntPtr window=Desktop();if(window==IntPtr.Zero)throw new InvalidOperationException();
-        host=GetAncestor(window,2);
+        if(host==IntPtr.Zero)throw new InvalidOperationException();
         dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
         shell.MinimizeAll();
         Thread.Sleep(350);
         for(int i=0;i<20 && !OnDesktop();i++){
             SetForegroundWindow(host);Thread.Sleep(50);
         }
-        if(!OnDesktop() || !IsWindowVisible(window))throw new InvalidOperationException("Desktop unavailable");
+        if(!OnDesktop() || !IsWindowVisible(host))throw new InvalidOperationException("Desktop unavailable");
     }
 
     // Persist positions before changing Explorer. The watcher can replay them after a crash.
@@ -175,14 +157,13 @@ partial class Snake {
         int current;view.Flags(out current);
         bool ok=cleaned && ((current^flags)&(Arrange|Snap|NoIcons))==0 &&
             check.Count==saved.Count && check.All(i=>i.At==saved[i.Name]);
-        Console.WriteLine("restored "+check.Count+"/"+saved.Count+" exact="+ok);
         if(ok)File.Delete(state);
         return ok;
     }
     static void Recover(){
         for(int i=0;i<4 && File.Exists(state);i++){
             try{Connect();if(Restore())return;}
-            catch(Exception e){Console.WriteLine(e);}
+            catch(Exception){}
             Thread.Sleep(400);
         }
     }
@@ -254,7 +235,7 @@ partial class Snake {
         readonly int[] turns={-cols,-1,cols,1};
         readonly HashSet<int> fallback=new HashSet<int>(),pressed=new HashSet<int>();
         int buffered;
-        bool quit;
+        public bool Quit;
         public Controls(){
             CreateHandle(new CreateParams{Parent=new IntPtr(-3)});
             for(int i=0;i<keys.Length;i++)
@@ -265,9 +246,20 @@ partial class Snake {
                 if(!fallback.Contains(i))UnregisterHotKey(Handle,i+1);
             DestroyHandle();
         }
+        public void Poll(){
+            Application.DoEvents();
+            foreach(int i in fallback){
+                if(GetAsyncKeyState((int)keys[i])>=0)pressed.Remove(i);
+                else if(pressed.Add(i))Press(i);
+            }
+        }
+        public void ConsumeTurn(){
+            direction=next;
+            if(buffered!=0){next=buffered;buffered=0;}
+        }
         void Press(int i){
             if(i<0 || i>=keys.Length)return;
-            if(keys[i]==Keys.Escape){quit=true;return;}
+            if(keys[i]==Keys.Escape){Quit=true;return;}
             int turn=turns[i%4];
             if(turn==next || turn==-next)return;
             if(next==direction)next=turn;
@@ -277,47 +269,41 @@ partial class Snake {
             if(m.Msg==0x312)Press((int)m.WParam-1);
             else base.WndProc(ref m);
         }
-        public void Run(Process guard){
-            var clock=Stopwatch.StartNew();
-            long due=500-CellMs, last=due;
-            int elapsed=0,target=-1;
-            while(OnDesktop() && !guard.HasExited){
-                Application.DoEvents();
-                foreach(int i in fallback){
-                    if(GetAsyncKeyState((int)keys[i])>=0)pressed.Remove(i);
-                    else if(pressed.Add(i))Press(i);
-                }
-                if(quit || !OnDesktop())return;
-                long now=clock.ElapsedMilliseconds;
-                if(now>=due){
+    }
+    static void RunLoop(Process guard,Controls input){
+        var clock=Stopwatch.StartNew();
+        long due=500-CellMs, last=due;
+        int elapsed=0, target=-1;
+        while(!guard.HasExited){
+            input.Poll();
+            if(input.Quit || !OnDesktop())return;
+            long now=clock.ElapsedMilliseconds;
+            if(now>=due){
+                if(target<0){
+                    target=Destination(next);
+                    // Give the player one turn interval at the edge.
                     if(target<0){
-                        target=Destination(next);
-                        // Give the player one turn interval at the edge.
-                        if(target<0){
-                            if(now-last>=CellMs)return;
-                            Thread.Sleep(8);
-                            continue;
-                        }
-                        direction=next;
-                        if(buffered!=0){next=buffered;buffered=0;}
-                        last=now;
-                    }
-                    // Bound the distance after a slow Explorer call instead of jumping ahead.
-                    elapsed+= (int)Math.Min(now-last,2*FrameMs);
-                    last=now;
-                    if(elapsed>0)Slide(target,Math.Min(elapsed,CellMs));
-                    if(elapsed>=CellMs){
-                        if(!Arrive(target))return;
-                        target=-1;
-                        elapsed=0;
-                        due=now;
+                        if(now-last>=CellMs)return;
+                        Thread.Sleep(8);
                         continue;
                     }
-                    due=Math.Min(due+FrameMs,now+CellMs-elapsed);
-                    if(due<=now)due=now+FrameMs;
+                    input.ConsumeTurn();
+                    last=now;
                 }
-                Thread.Sleep((int)Math.Max(1,Math.Min(8,due-clock.ElapsedMilliseconds)));
+                // Bound the distance after a slow Explorer call instead of jumping ahead.
+                elapsed+=(int)Math.Min(now-last,2*FrameMs);
+                last=now;
+                if(elapsed>0)Slide(target,Math.Min(elapsed,CellMs));
+                if(elapsed>=CellMs){
+                    if(!Arrive(target))return;
+                    target=-1;
+                    elapsed=0;
+                    due=now;
+                    continue;
+                }
+                due=now+Math.Min(FrameMs,CellMs-elapsed);
             }
+            Thread.Sleep((int)Math.Max(1,Math.Min(8,due-clock.ElapsedMilliseconds)));
         }
     }
     static void Play(Process guard){
@@ -338,7 +324,7 @@ partial class Snake {
         view.Select(-1,4);
         cells.Add(rows/2*cols+cols/2);body.Add(bin);
         Move(originals,originals.Select((x,i)=>x==bin?Cell(cells[0]):new Point(-500-i*step.X,-500)).ToArray());
-        using(var input=new Controls())input.Run(guard);
+        using(var input=new Controls())RunLoop(guard,input);
     }
     [STAThread]static void Main(string[] args){
         SetProcessDPIAware();
@@ -361,6 +347,6 @@ partial class Snake {
                     }
                 }
             }
-        }catch(Exception e){Console.WriteLine(e);}
+        }catch(Exception){}
     }
 }
