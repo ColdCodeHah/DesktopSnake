@@ -19,6 +19,7 @@
 - 64 位 Windows，且系统提供 .NET Framework 4.x 与 `csc.exe`（Windows 10/11 通常已内置）。
 - 使用经典桌面图标视图的 Explorer 桌面。
 - 桌面上至少有一个可用的 `.lnk` 快捷方式和回收站图标。
+- 程序通过 `app.manifest` 请求管理员权限。启用 UAC 时可能需要确认或输入管理员凭据。请只运行可信来源的程序。
 
 ## 快速开始
 
@@ -44,6 +45,8 @@ DesktopSnake.exe
 
 游戏期间请保持桌面位于前台；切换窗口会结束游戏并触发恢复。
 
+建议直接双击桌面上的 EXE。游戏通过零尺寸窗口接收键盘输入，所有图标仍由 Explorer 显示。若从后台工具启动时方向键无响应，请从桌面双击启动，或将 EXE 放在应用目录，通过桌面快捷方式运行。
+
 ## 构建
 
 在项目根目录运行：
@@ -52,7 +55,7 @@ DesktopSnake.exe
 build.cmd
 ```
 
-脚本会调用 `%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`，以 x64、优化、WinForms 可执行文件模式编译，并将 `DesktopSnake.ico` 嵌入为程序图标，最终在根目录生成 `DesktopSnake.exe`。
+脚本会调用 `%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`，以 x64、优化、WinForms 可执行文件模式编译，并将 `DesktopSnake.ico` 和 `app.manifest` 嵌入 `DesktopSnake.exe`。
 
 ## 工作原理
 
@@ -69,6 +72,7 @@ build.cmd
 DesktopSnake/
 ├─ Snake.cs            # 全部游戏逻辑与桌面恢复机制
 ├─ build.cmd           # 使用系统自带 csc.exe 构建
+├─ app.manifest        # 请求管理员权限，uiAccess 保持关闭
 ├─ DesktopSnake.ico    # 程序图标
 ├─ DesktopSnake.exe    # 当前源码的预编译版本（x64）
 ├─ README.md

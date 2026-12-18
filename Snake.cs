@@ -46,6 +46,7 @@ class Snake {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window,int command);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hwnd,int id,uint modifiers,Keys key);
@@ -92,7 +93,6 @@ class Snake {
         view.SetRedraw(1);
         GC.KeepAlive(icons);
     }
-    static bool OnDesktop(){return host!=IntPtr.Zero && GetForegroundWindow()==host;}
     static void Connect(){
         object loc=0,root=null;int hwnd;
         var windows=(ShellWindows)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39")));
@@ -103,15 +103,21 @@ class Snake {
         view=(View)v;
         browser.GetWindow(out host);
     }
-    static void ShowDesktop(){
+    static bool GameActive(IntPtr input){
+        IntPtr foreground=GetForegroundWindow();
+        return foreground==host || foreground==input;
+    }
+    static void ShowDesktop(IntPtr input){
         if(host==IntPtr.Zero)throw new InvalidOperationException();
         dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
         shell.MinimizeAll();
         Thread.Sleep(350);
-        for(int i=0;i<20 && !OnDesktop();i++){
+        ShowWindow(input,5);
+        SetForegroundWindow(input);
+        for(int attempt=0;attempt<20 && !GameActive(input);attempt++){
             SetForegroundWindow(host);Thread.Sleep(50);
         }
-        if(!OnDesktop() || !IsWindowVisible(host))throw new InvalidOperationException("Desktop unavailable");
+        if(!GameActive(input) || !IsWindowVisible(host))throw new InvalidOperationException("Desktop unavailable");
     }
 
     // Persist positions before changing Explorer. The watcher can replay them after a crash.
@@ -229,15 +235,17 @@ class Snake {
         if(snack==null)Feed();
         return true;
     }
-    // A message-only HWND keeps WM_HOTKEY deliverable during Explorer COM calls.
     sealed class Controls : NativeWindow, IDisposable {
+        const int Popup=unchecked((int)0x80000000), ToolWindow=0x80;
         readonly Keys[] keys={Keys.Up,Keys.Left,Keys.Down,Keys.Right,Keys.W,Keys.A,Keys.S,Keys.D,Keys.Escape};
         readonly int[] turns={-cols,-1,cols,1};
         readonly HashSet<int> fallback=new HashSet<int>(),pressed=new HashSet<int>();
         int buffered;
         public bool Quit;
         public Controls(){
-            CreateHandle(new CreateParams{Parent=new IntPtr(-3)});
+            CreateHandle(new CreateParams{Style=Popup,ExStyle=ToolWindow,Width=0,Height=0});
+            try{ShowDesktop(Handle);}
+            catch{DestroyHandle();throw;}
             for(int i=0;i<keys.Length;i++)
                 if(!RegisterHotKey(Handle,i+1,0x4000,keys[i]))fallback.Add(i);
         }
@@ -267,6 +275,8 @@ class Snake {
         }
         protected override void WndProc(ref Message m){
             if(m.Msg==0x312)Press((int)m.WParam-1);
+            else if(m.Msg==0x100 && (m.LParam.ToInt64() & 0x40000000)==0)
+                Press(Array.IndexOf(keys,(Keys)m.WParam.ToInt32()));
             else base.WndProc(ref m);
         }
     }
@@ -276,7 +286,7 @@ class Snake {
         int elapsed=0, target=-1;
         while(!guard.HasExited){
             input.Poll();
-            if(input.Quit || !OnDesktop())return;
+            if(input.Quit || !GameActive(input.Handle))return;
             long now=clock.ElapsedMilliseconds;
             if(now>=due){
                 if(target<0){
@@ -307,7 +317,6 @@ class Snake {
         }
     }
     static void Play(Process guard){
-        ShowDesktop();
         int flags;view.Flags(out flags);
         originals=Read();
         var bin=originals.FirstOrDefault(i=>i.Name.Equals(Bin,StringComparison.OrdinalIgnoreCase));
@@ -319,12 +328,14 @@ class Snake {
         if(cols<3 || rows<3)return;
         origin=new Point(screen.Left-SystemInformation.VirtualScreen.Left+(screen.Width-cols*step.X)/2+bin.At.X%step.X,
                          screen.Top-SystemInformation.VirtualScreen.Top+(screen.Height-rows*step.Y)/2+bin.At.Y%step.Y);
-        Save(flags);
-        view.SetFlags(Arrange|Snap|NoIcons,0);
-        view.Select(-1,4);
-        cells.Add(rows/2*cols+cols/2);body.Add(bin);
-        Move(originals,originals.Select((x,i)=>x==bin?Cell(cells[0]):new Point(-500-i*step.X,-500)).ToArray());
-        using(var input=new Controls())RunLoop(guard,input);
+        using(var input=new Controls()){
+            Save(flags);
+            view.SetFlags(Arrange|Snap|NoIcons,0);
+            view.Select(-1,4);
+            cells.Add(rows/2*cols+cols/2);body.Add(bin);
+            Move(originals,originals.Select((x,i)=>x==bin?Cell(cells[0]):new Point(-500-i*step.X,-500)).ToArray());
+            RunLoop(guard,input);
+        }
     }
     [STAThread]static void Main(string[] args){
         SetProcessDPIAware();
